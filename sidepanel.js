@@ -9,6 +9,10 @@ const debugBtn = document.getElementById('debugBtn');
 const chatBox = document.getElementById('chatBox');
 const chatInput = document.getElementById('chatInput');
 const sendBtn = document.getElementById('sendBtn');
+const stopBtn = document.getElementById('stopBtn');
+const progressWrap = document.getElementById('progressWrap');
+const progressLabel = document.getElementById('progressLabel');
+const progressFill = document.getElementById('progressFill');
 const debugModal = document.getElementById('debugModal');
 const debugTextarea = document.getElementById('debugTextarea');
 const closeDebugBtn = document.getElementById('closeDebugBtn');
@@ -16,6 +20,26 @@ const closeDebugBtn = document.getElementById('closeDebugBtn');
 let conversationHistory = [];
 let isContextLoaded = false;
 let isGenerating = false;
+let abortController = null;
+
+function setProgress(pct, label) {
+    progressWrap.classList.add('visible');
+    progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    progressLabel.textContent = label;
+}
+
+function hideProgress() {
+    progressWrap.classList.remove('visible');
+    progressFill.style.width = '0%';
+}
+
+function setGenerating(value) {
+    isGenerating = value;
+    sendBtn.disabled = value;
+    summaryBtn.disabled = value;
+    stopBtn.classList.toggle('visible', value);
+    if (!value) hideProgress();
+}
 
 document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.local.get(['serverUrl', 'savedModel', 'responseLanguage', 'customLanguage'], async (result) => {
@@ -172,9 +196,11 @@ async function handleChat(userText, isSummaryRequest = false) {
     const serverUrl = serverUrlInput.value.trim();
     if (!selectedModel || !serverUrl) return alert("Check server URL and model.");
 
-    isGenerating = true;
-    sendBtn.disabled = true;
-    summaryBtn.disabled = true;
+    abortController = new AbortController();
+    setGenerating(true);
+    setProgress(0, 'Preparing context…');
+    let botMsgDiv = null;
+    let fullBotResponse = "";
     chatInput.value = '';
     chatInput.style.height = 'auto';
     chatInput.style.overflowY = 'hidden';
@@ -185,16 +211,21 @@ async function handleChat(userText, isSummaryRequest = false) {
         await ensureContextLoaded();
         conversationHistory.push({ role: "user", content: userText });
 
-        const botMsgDiv = addMessageToUI('assistant', '...');
-        
+        botMsgDiv = addMessageToUI('assistant', '…');
+        setProgress(0, 'Prefilling…');
+
         const response = await fetch(`${serverUrl}/v1/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: abortController.signal,
             body: JSON.stringify({
                 model: selectedModel,
                 messages: conversationHistory,
                 temperature: 0.2,
-                stream: true
+                stream: true,
+                // llama.cpp extension: stream prompt_progress {total, cache, processed, time_ms}
+                // chunks while the prompt is being evaluated (prefill).
+                return_progress: true
             })
         });
 
@@ -202,47 +233,76 @@ async function handleChat(userText, isSummaryRequest = false) {
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder("utf-8");
-        let fullBotResponse = "";
+        let buffer = "";
 
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
 
-            const chunk = decoder.decode(value, { stream: true });
-            const lines = chunk.split('\n').filter(line => line.trim() !== '');
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop(); // keep incomplete trailing line for next chunk
 
             for (const line of lines) {
+                if (!line.trim() || line.startsWith(':')) continue; // blank / SSE ping comment
                 if (line === 'data: [DONE]') break;
-                if (line.startsWith('data: ')) {
-                    try {
-                        const parsed = JSON.parse(line.substring(6));
-                        if (parsed.choices && parsed.choices[0].delta.content) {
-                            fullBotResponse += parsed.choices[0].delta.content;
-                            const isNearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 50;
-                            botMsgDiv.innerHTML = marked.parse(fullBotResponse);
-                            if (isNearBottom) {
-                                chatBox.scrollTop = chatBox.scrollHeight;
-                            }
+                if (!line.startsWith('data: ')) continue;
+                try {
+                    const parsed = JSON.parse(line.substring(6));
+                    if (parsed.prompt_progress) {
+                        const { total, cache, processed } = parsed.prompt_progress;
+                        if (total > 0) {
+                            const pct = Math.round((processed / total) * 100);
+                            const cachedNote = cache > 0 ? ` · ${cache} cached` : '';
+                            setProgress(pct, `Prefilling… ${pct}% (${processed}/${total} tokens${cachedNote})`);
                         }
-                    } catch (e) {}
-                }
+                    }
+                    const delta = parsed.choices && parsed.choices[0].delta && parsed.choices[0].delta.content;
+                    if (delta) {
+                        hideProgress(); // prefill done, tokens are streaming now
+                        fullBotResponse += delta;
+                        const isNearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 50;
+                        botMsgDiv.innerHTML = marked.parse(fullBotResponse);
+                        if (isNearBottom) {
+                            chatBox.scrollTop = chatBox.scrollHeight;
+                        }
+                    }
+                } catch (e) {}
             }
         }
 
         conversationHistory.push({ role: "assistant", content: fullBotResponse });
 
     } catch (error) {
-        addMessageToUI('system', `Error: ${error.message}`);
-        if (conversationHistory.length > 0 && conversationHistory[conversationHistory.length - 1].role === 'user') {
-            conversationHistory.pop();
+        if (error.name === 'AbortError') {
+            // User stopped generation: keep partial answer if any, else drop the turn.
+            if (fullBotResponse) {
+                conversationHistory.push({ role: "assistant", content: fullBotResponse });
+                addMessageToUI('system', 'Generation stopped.');
+            } else {
+                botMsgDiv?.remove();
+                if (conversationHistory.length > 0 && conversationHistory[conversationHistory.length - 1].role === 'user') {
+                    conversationHistory.pop();
+                }
+                addMessageToUI('system', 'Generation stopped.');
+            }
+        } else {
+            botMsgDiv?.remove();
+            addMessageToUI('system', `Error: ${error.message}`);
+            if (conversationHistory.length > 0 && conversationHistory[conversationHistory.length - 1].role === 'user') {
+                conversationHistory.pop();
+            }
         }
     } finally {
-        isGenerating = false;
-        sendBtn.disabled = false;
-        summaryBtn.disabled = false;
+        abortController = null;
+        setGenerating(false);
         chatInput.focus();
     }
 }
+
+stopBtn.addEventListener('click', () => {
+    abortController?.abort();
+});
 
 sendBtn.addEventListener('click', () => handleChat(chatInput.value));
 
@@ -269,6 +329,7 @@ summaryBtn.addEventListener('click', () => {
 });
 
 newChatBtn.addEventListener('click', () => {
+    if (isGenerating) return;
     conversationHistory = [];
     isContextLoaded = false;
     chatBox.innerHTML = '<div class="msg msg-system">Chat cleared. Context reset. Ask a question or click Summary.</div>';

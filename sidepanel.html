@@ -75,6 +75,20 @@
     #sendBtn {
       height: 40px; width: 45px; border-radius: 8px; display: flex; justify-content: center; align-items: center; font-size: 18px;
     }
+    #stopBtn {
+      height: 40px; width: 45px; border-radius: 8px; display: none; justify-content: center; align-items: center; font-size: 16px;
+      background-color: #dc3545;
+    }
+    #stopBtn:hover { background-color: #c82333; }
+    #stopBtn.visible { display: flex; }
+
+    #progressWrap {
+      display: none; padding: 8px 15px; background: var(--panel-bg); border-top: 1px solid var(--border-color);
+    }
+    #progressWrap.visible { display: block; }
+    #progressLabel { font-size: 12px; color: var(--secondary-text); margin-bottom: 5px; }
+    #progressTrack { height: 8px; border-radius: 4px; background: var(--bg-color); overflow: hidden; }
+    #progressFill { height: 100%; width: 0%; background: var(--btn-bg); border-radius: 4px; transition: width 0.15s ease; }
 
     #debugModal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 1000; padding: 20px; box-sizing: border-box; }
     #debugTextarea { width: 100%; height: calc(100% - 40px); background: #1e1e1e; color: #00ff00; font-family: monospace; padding: 10px; box-sizing: border-box; resize: none; border: none; }
@@ -122,8 +136,14 @@
     <div class="msg msg-system">Open an article and click "Summary" or ask a question about its content.</div>
   </div>
 
+  <div id="progressWrap">
+    <div id="progressLabel">Prefilling…</div>
+    <div id="progressTrack"><div id="progressFill"></div></div>
+  </div>
+
   <div class="input-area">
     <textarea id="chatInput" placeholder="Ask something about the page..."></textarea>
+    <button id="stopBtn" title="Stop generation">■</button>
     <button id="sendBtn">➤</button>
   </div>
 
