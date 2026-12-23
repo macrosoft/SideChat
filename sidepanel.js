@@ -41,6 +41,55 @@ function setGenerating(value) {
     if (!value) hideProgress();
 }
 
+function getThinkingParagraph(thinking) {
+    const paragraphs = thinking.split(/\n\s*\n/).filter(p => p.trim());
+    return paragraphs[paragraphs.length - 1] || '';
+}
+
+// Last paragraph of the accumulated reasoning, normalized to one line.
+// The visible part is its end, clipped on the left by the panel width.
+function getThinkingPreview(thinking) {
+    return getThinkingParagraph(thinking).replace(/\s*\n\s*/g, ' ').trim();
+}
+
+function updateBotMessage(botMsgDiv, thinking, content) {
+    let previewDiv = botMsgDiv.querySelector('.thinking-preview');
+    let bodyDiv = botMsgDiv.querySelector('.bot-response-body');
+
+    if (!thinking && previewDiv) {
+        previewDiv.remove();
+        previewDiv = null;
+    }
+
+    if (thinking) {
+        const preview = getThinkingPreview(thinking);
+        if (preview) {
+            if (!previewDiv) {
+                previewDiv = document.createElement('div');
+                previewDiv.className = 'thinking-preview';
+                botMsgDiv.prepend(previewDiv);
+            }
+            previewDiv.textContent = `💭 ${preview}`;
+            // Keep the end of the latest reasoning visible; the left side is clipped.
+            previewDiv.scrollLeft = previewDiv.scrollWidth;
+        }
+    }
+
+    if (content) {
+        if (!bodyDiv) {
+            bodyDiv = document.createElement('div');
+            bodyDiv.className = 'bot-response-body';
+            botMsgDiv.appendChild(bodyDiv);
+        }
+        bodyDiv.innerHTML = marked.parse(content);
+    } else if (bodyDiv) {
+        bodyDiv.remove();
+    }
+
+    const isNearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 50;
+    if (isNearBottom) chatBox.scrollTop = chatBox.scrollHeight;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.local.get(['serverUrl', 'savedModel', 'responseLanguage', 'customLanguage'], async (result) => {
         serverUrlInput.value = result.serverUrl || 'http://127.0.0.1:8080';
@@ -201,6 +250,7 @@ async function handleChat(userText, isSummaryRequest = false) {
     setProgress(0, 'Preparing context…');
     let botMsgDiv = null;
     let fullBotResponse = "";
+    let fullThinking = "";
     chatInput.value = '';
     chatInput.style.height = 'auto';
     chatInput.style.overflowY = 'hidden';
@@ -257,15 +307,17 @@ async function handleChat(userText, isSummaryRequest = false) {
                             setProgress(pct, `Prefilling… ${pct}% (${processed}/${total} tokens${cachedNote})`);
                         }
                     }
-                    const delta = parsed.choices && parsed.choices[0].delta && parsed.choices[0].delta.content;
-                    if (delta) {
+                    const choiceDelta = parsed.choices && parsed.choices[0].delta;
+                    if (choiceDelta?.reasoning_content) {
+                        hideProgress(); // model started thinking: prefill is over
+                        fullThinking += choiceDelta.reasoning_content;
+                        updateBotMessage(botMsgDiv, fullThinking, fullBotResponse);
+                    }
+                    if (choiceDelta?.content) {
                         hideProgress(); // prefill done, tokens are streaming now
-                        fullBotResponse += delta;
-                        const isNearBottom = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 50;
-                        botMsgDiv.innerHTML = marked.parse(fullBotResponse);
-                        if (isNearBottom) {
-                            chatBox.scrollTop = chatBox.scrollHeight;
-                        }
+                        fullThinking = ''; // thinking phase over, drop preview
+                        fullBotResponse += choiceDelta.content;
+                        updateBotMessage(botMsgDiv, fullThinking, fullBotResponse);
                     }
                 } catch (e) {}
             }
