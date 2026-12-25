@@ -166,7 +166,17 @@ async function fetchModels(savedModelToSelect = null) {
 
 function formatCurrentDateTime() {
     const now = new Date();
-    return `${now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'medium', timeZoneName: 'short' })} (${now.toISOString()})`;
+    try {
+        // timeZoneName cannot be combined with dateStyle/timeStyle presets
+        // (throws "Invalid option : option"), so fetch it separately.
+        const localized = now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'medium' });
+        const tzPart = new Intl.DateTimeFormat(undefined, { timeZoneName: 'shortOffset' })
+            .formatToParts(now).find(p => p.type === 'timeZoneName');
+        const tz = tzPart ? ` (${tzPart.value})` : '';
+        return `${localized}${tz} (${now.toISOString()})`;
+    } catch {
+        return `${now.toLocaleString()} (${now.toISOString()})`;
+    }
 }
 
 async function extractCleanText() {
