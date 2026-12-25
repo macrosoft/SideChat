@@ -100,8 +100,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
+// Normalize the server URL: trim whitespace and strip trailing slashes so
+// "http://127.0.0.1:8080/" doesn't produce "//v1/models". A path prefix
+// (e.g. http://host:8080/api/) is preserved.
+function getServerUrl() {
+    return serverUrlInput.value.trim().replace(/\/+$/, '');
+}
+
 serverUrlInput.addEventListener('change', () => {
-    chrome.storage.local.set({ serverUrl: serverUrlInput.value.trim() });
+    serverUrlInput.value = getServerUrl();
+    chrome.storage.local.set({ serverUrl: serverUrlInput.value });
     fetchModels();
 });
   modelSelect.addEventListener('change', () => {
@@ -128,7 +136,7 @@ function getResponseLanguage() {
 }
 
 async function fetchModels(savedModelToSelect = null) {
-    const url = serverUrlInput.value.trim();
+    const url = getServerUrl();
     if (!url) return;
     modelSelect.innerHTML = '<option value="">Loading...</option>';
     try {
@@ -247,7 +255,7 @@ async function handleChat(userText, isSummaryRequest = false) {
     if (isGenerating || !userText.trim()) return;
     
     const selectedModel = modelSelect.value;
-    const serverUrl = serverUrlInput.value.trim();
+    const serverUrl = getServerUrl();
     if (!selectedModel || !serverUrl) return alert("Check server URL and model.");
 
     abortController = new AbortController();
