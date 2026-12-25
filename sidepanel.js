@@ -156,10 +156,15 @@ async function fetchModels(savedModelToSelect = null) {
     }
 }
 
+function formatCurrentDateTime() {
+    const now = new Date();
+    return `${now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'medium', timeZoneName: 'short' })} (${now.toISOString()})`;
+}
+
 async function extractCleanText() {
     let [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     
-    if (tab.url.startsWith('chrome://') || tab.url.startsWith('edge://')) {
+    if (!tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('edge://')) {
         throw new Error("Cannot read system page.");
     }
 
@@ -206,7 +211,7 @@ async function extractCleanText() {
     pageText = pageText.substring(0, 400000);
     
     if (!pageText.trim()) throw new Error("Page text not found.");
-    return pageText;
+    return { text: pageText, url: tab.url, title: tab.title || '' };
 }
 
 
@@ -229,10 +234,10 @@ async function ensureContextLoaded() {
     if (isContextLoaded) return;
     
     addMessageToUI('system', 'Reading page content...');
-    const pageText = await extractCleanText();
+    const { text: pageText, url: pageUrl, title: pageTitle } = await extractCleanText();
     const lang = getResponseLanguage();
     const langInstruction = lang ? `Always respond in ${lang}.` : 'Answer in the same language as the user\'s question.';
-    const systemPrompt = `You are a helpful AI assistant. ${langInstruction} Respond using Markdown. Your main task is to help the user work with the text of the current web page.\n\nHere is the page content:\n\n=== BEGIN PAGE CONTENT ===\n${pageText}\n=== END PAGE CONTENT ===\n\nBase your answers on this content. If the answer is not in the text, say so honestly, but you may supplement with your own knowledge.`;
+    const systemPrompt = `You are a helpful AI assistant. ${langInstruction} Respond using Markdown. Your main task is to help the user work with the text of the current web page.\n\nPage URL: ${pageUrl}\nPage title: ${pageTitle || '(untitled)'}\nCurrent date and time: ${formatCurrentDateTime()}\n\nHere is the page content:\n\n=== BEGIN PAGE CONTENT ===\n${pageText}\n=== END PAGE CONTENT ===\n\nBase your answers on this content. If the answer is not in the text, say so honestly, but you may supplement with your own knowledge. Treat the date and time above as "now" for the first message; later messages may carry a fresher timestamp.`;
 
     conversationHistory = [{ role: "system", content: systemPrompt }];
     isContextLoaded = true;
@@ -259,7 +264,12 @@ async function handleChat(userText, isSummaryRequest = false) {
         if (!isSummaryRequest) addMessageToUI('user', userText);
 
         await ensureContextLoaded();
-        conversationHistory.push({ role: "user", content: userText });
+        // First turn already has the timestamp in the system prompt; refresh it on
+        // subsequent turns so "now" does not go stale over a long conversation.
+        const messageContent = conversationHistory.length === 1
+            ? userText
+            : `Current date and time: ${formatCurrentDateTime()}\n\n${userText}`;
+        conversationHistory.push({ role: "user", content: messageContent });
 
         botMsgDiv = addMessageToUI('assistant', '…');
         setProgress(0, 'Prefilling…');
